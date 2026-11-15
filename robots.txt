@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://comunidad.cubeunbound.com/sitemap.xml
