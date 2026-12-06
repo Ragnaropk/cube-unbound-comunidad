@@ -286,6 +286,7 @@
       return ({ nombre: 'Ponle un nombre de al menos 3 letras.', autor: 'Falta tu nombre de autor.', tipo: 'Elige el tipo y la versión del juego.',
         descripcion: 'Cuenta un poco más qué hace (al menos 20 letras).', version: 'La versión, con números y letras: 1.0, 2.1-beta…',
         propio: 'Marca la casilla: es tuyo o tienes permiso.', archivo: 'Elige el .zip.', imagen: 'La imagen tiene que ser PNG, JPG, WebP o GIF, de hasta 2 MB.',
+        imagen_grande: 'Tu imagen pesa ' + (d.mide || 'más de 2 MB') + ' y no se pudo reducir. Prueba con otra en PNG o JPG, o quítala: es opcional.',
         zip: 'No es un .zip que se pueda leer.', cifrado: a + ' tiene contraseña: quítasela.', ruta: a + ' tiene una ruta rara (con .., \\ o empieza por /).',
         prohibido: a + ' no se acepta: sólo .json, .vox, imágenes, .wav, .ogg, .obj y textos. Nada que se ejecute.',
         vacio: 'El .zip está vacío.', sin_pack: 'Un pack de recursos lleva su pack.json dentro.', sin_json: 'Un mod lleva al menos un archivo .json.',
@@ -356,6 +357,40 @@
         out.className = 'msg'; out.textContent = label + ' 0 %'; x.send(file);
       });
     }
+    // La imagen del mod: hasta 2 MB (como el Worker) y PNG, JPG, WebP o GIF. Si pasa (una foto del móvil, una captura
+    // grande, un HEIC del iPhone), se redibuja a 1600 px como mucho y se guarda en WebP (o JPG si el navegador no sabe),
+    // bajando la calidad hasta que quepa. Los GIF no se tocan: perderían la animación.
+    var IMG_MAX = 2 * 1024 * 1024, IMG_OK = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    function mb(n) { return (n / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+    function fitImage(file, out) {
+      if (!file || (file.size <= IMG_MAX && IMG_OK.indexOf(file.type) >= 0)) return Promise.resolve(file);
+      var malo = { error: 'imagen_grande', mide: mb(file.size) };
+      if (file.type === 'image/gif') return Promise.reject(malo);
+      out.className = 'msg'; out.textContent = 'Tu imagen pesa ' + mb(file.size) + ': la reducimos para que quepa…';
+      var decode = window.createImageBitmap ? createImageBitmap(file) : new Promise(function (ok, fail) {
+        var im = new Image(), u = URL.createObjectURL(file);
+        im.onload = function () { ok(im); }; im.onerror = fail; im.src = u;
+      });
+      return decode.then(function (bm) {
+        function intento(lado, q, tipo) {
+          var s = Math.min(1, lado / Math.max(bm.width, bm.height)), c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(bm.width * s)); c.height = Math.max(1, Math.round(bm.height * s));
+          c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+          return new Promise(function (ok) { c.toBlob(ok, tipo, q); });
+        }
+        var pasos = [[1600, 0.85], [1600, 0.7], [1280, 0.7], [1024, 0.6]], i = 0;
+        function sig(tipo) {
+          if (i >= pasos.length) return Promise.reject(malo);
+          var p = pasos[i++];
+          return intento(p[0], p[1], tipo).then(function (b) {
+            if (!b) return Promise.reject(malo);
+            if (tipo === 'image/webp' && b.type !== 'image/webp') { i = 0; return sig('image/jpeg'); }  // Safari viejo: PNG en vez de WebP
+            return b.size <= IMG_MAX ? b : sig(tipo);
+          });
+        }
+        return sig('image/webp');
+      }, function () { return Promise.reject(malo); });
+    }
     function send(path, data, out, done, btn) {
       btn.disabled = true; out.className = 'msg'; out.textContent = 'Enviando…';
       return fetch(api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
@@ -373,13 +408,16 @@
       var out = $('modmsg');
       if (!mz.ok) { out.className = 'msg'; out.textContent = $('md-zip').files[0] ? 'Arregla lo que dice el .zip.' : 'Elige el .zip.'; return; }
       var btn = mf.querySelector('button[type=submit]'), zip = $('md-zip').files[0], img = mf.imagen.files[0];
-      if (img && img.size > 2 * 1024 * 1024) { out.className = 'msg'; out.textContent = err({ error: 'imagen' }); return; }
       var data = { nombre: mf.nombre.value, autor: mf.autor.value, tipo: mf.tipo.value, version: mf.version.value, version_mod: mf.version_mod.value,
         descripcion: mf.descripcion.value, contacto: mf.contacto.value, propio: mf.propio.checked, web: mf.web.value, turnstile: token(mf) };
       if (data.web) return;
       if (!data.propio) { out.className = 'msg'; out.textContent = err({ error: 'propio' }); return; }
       btn.disabled = true;
-      upload(zip, 'zip', out, 'Subiendo el .zip…').then(function (t) {
+      // 6-dic: la imagen de más de 2 MB (o en otro formato) se reduce aquí antes de subirla, en vez de rechazarla
+      fitImage(img, out).then(function (im) {
+        img = im;
+        return upload(zip, 'zip', out, 'Subiendo el .zip…');
+      }).then(function (t) {
         data.archivo = t;
         return img ? upload(img, 'imagen', out, 'Subiendo la imagen…').then(function (ti) { data.imagen = ti; }) : null;
       }).then(function () { return send('/mods', data, out, shown, btn); }).catch(failed(out, btn));
