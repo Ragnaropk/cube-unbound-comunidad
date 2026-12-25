@@ -98,6 +98,45 @@
       .then(function (res) { all = res[0].personajes || []; N = res[1]; draw(); });
   }
 
+  // ------------------------------------------------------------------ la armadura puesta, como en el juego
+  // El casco va sobre la cabeza, la pechera y los pantalones sobre el cuerpo y una bota en cada pie (CharacterAnimator.cpp)
+  var armorCache = {};
+  function armorModel(name) {
+    if (!armorCache[name]) {
+      armorCache[name] = fetch('skins/armor/' + name + '.vox').then(function (r) { if (!r.ok) throw 0; return r.arrayBuffer(); })
+        .then(CUSkins.parseVox).catch(function () { return null; });
+    }
+    return armorCache[name];
+  }
+  // -> { rigs, models }: la raza con las piezas que lleva añadidas
+  function dress(N, p) {
+    var base = (CU.rigs || {})[p.raza];
+    if (!base) return Promise.reject(0);
+    var fem = p.mujer && base.female, parts = fem ? base.female : base.parts;
+    var bones = ((N.huesos || {})[p.raza] || {})[fem ? 'f' : 'm'] || ((N.huesos || {})[p.raza] || {}).m || {};
+    var eq = (p.ficha || {}).equipo || {}, slots = ['helmet', 'chest', 'legs', 'boots'];
+    return Promise.all(slots.map(function (s) {
+      var name = eq[s] && (N.arm || {})[eq[s].item];
+      return name ? armorModel(name) : null;
+    })).then(function (ms) {
+      var out = parts.slice(), models = {};
+      function add(slot, m, bone, pivot, mirror) {
+        if (!m || !bone) return;
+        models['arm_' + slot] = m;
+        out.push({ piece: 'arm_' + slot, at: bone.at, pivot: pivot, mirror: !!mirror });
+      }
+      var foot = bones.foot_r, fy = foot && foot.pivot ? foot.pivot[1] : 3;
+      if (ms[0]) add('helmet', ms[0], bones.head, [ms[0].sizeX / 2, 0.5, ms[0].sizeZ / 2]);
+      add('chest', ms[1], bones.body, [6.5, 0, 4]);
+      add('legs', ms[2], bones.body, [6.5, 3, 4]);
+      add('boots', ms[3], bones.foot_r, [3, fy, 3.5]);
+      add('boots', ms[3], bones.foot_l, [3, fy, 3.5], true);
+      var rigs = {};
+      rigs[p.raza] = { parts: out };
+      return { rigs: rigs, models: models, puesta: Object.keys(models).length > 0 };
+    });
+  }
+
   // ------------------------------------------------------------------ personaje.html
   if (P === 'personaje') {
     var id = Number(new URLSearchParams(location.search).get('id'));
@@ -112,7 +151,7 @@
         ring: 'Anillo', amulet: 'Amuleto', gloves: 'Guantes', belt: 'Cinturón' };
       var html = '<p class="crumb"><a href="ranking.html">Ranking</a> › ' + esc(p.nombre) + '</p>' +
         '<div class="pj"><div class="viewer"><canvas id="pj-3d" width="300" height="300" aria-label="' + esc(race(p.raza)) + '"></canvas>' +
-        '<input type="range" id="pj-yaw" min="0" max="360" value="32" aria-label="Girar"><p class="small dim">Su raza, con el aspecto base.</p></div><div>' +
+        '<input type="range" id="pj-yaw" min="0" max="360" value="32" aria-label="Girar"><p class="small dim" id="pj-pie">Su raza, con el aspecto base.</p></div><div>' +
         '<h1>' + esc(p.nombre) + '</h1>' + (f.titulo ? '<p class="dim">«' + esc(f.titulo) + '»</p>' : '') +
         '<p>' + badge(p.firma) + (p.trucos ? ' <span class="rk-badge no">Ha usado trucos</span>' : '') + '</p>' +
         '<p class="lead">' + esc(race(p.raza)) + (p.mujer ? ' (cuerpo femenino)' : '') + (fo ? ' · <b>' + esc(fo) + '</b>' : '') + '</p>' +
@@ -155,7 +194,15 @@
         '. ¿Es tuyo? <a href="sube-personaje.html">Actualízalo o bórralo</a> con tu clave.</p>';
       box.innerHTML = html;
       var cv = $('pj-3d'), yaw = $('pj-yaw');
-      function d3() { if (window.CUSkins) CUSkins.draw(cv, '', CU.rigs, p.raza, {}, p.mujer, { yaw: Number(yaw.value) }).catch(function () {}); }
+      var vestido = null;
+      function d3() {
+        if (!window.CUSkins) return;
+        if (!vestido) vestido = dress(N, p);
+        vestido.then(function (v) {
+          if (v.puesta) $('pj-pie').textContent = 'Con la armadura que lleva puesta.';
+          return CUSkins.draw(cv, '', v.rigs, p.raza, v.models, false, { yaw: Number(yaw.value) });
+        }).catch(function () {});
+      }
       yaw.oninput = d3; d3();
     }).catch(function () { box.innerHTML = '<p class="crumb"><a href="ranking.html">Ranking</a></p><h1>No encontramos ese personaje</h1><p>Puede que lo haya borrado su dueño o que aún esté en revisión.</p>'; });
   }
