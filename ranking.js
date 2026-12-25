@@ -161,6 +161,30 @@
   }
 
   // ------------------------------------------------------------------ sube-personaje.html
+  // El .json del personaje, suelto o dentro del .zip que hace «Exportar» en el teléfono (characters/<nombre>.json).
+  // El texto sale tal cual, así la firma del juego sigue valiendo.
+  function readCharacter(f) {
+    if (!/\.zip$/i.test(f.name)) return f.text();
+    return f.arrayBuffer().then(function (buf) {
+      var v = new DataView(buf), bytes = new Uint8Array(buf), end = buf.byteLength - 22;
+      while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+      if (end < 0) throw new Error('zip');
+      var n = v.getUint16(end + 10, true), at = v.getUint32(end + 16, true);
+      for (var i = 0; i < n; i++) {
+        var method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), len = v.getUint16(at + 28, true);
+        var lho = v.getUint32(at + 42, true), name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + len));
+        at += 46 + len + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+        if (!/(^|[\/\\])characters[\/\\][^\/\\]+\.json$/i.test(name)) continue;
+        var from = lho + 30 + v.getUint16(lho + 26, true) + v.getUint16(lho + 28, true);
+        var data = bytes.slice(from, from + size);
+        if (method === 0) return new TextDecoder().decode(data);
+        if (method !== 8 || !window.DecompressionStream) throw new Error('zip');
+        return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      }
+      throw new Error('sin personaje');
+    });
+  }
+
   if (P === 'sube') {
     var file = $('su-file'), info = $('su-info'), msg = $('su-msg'), text = '';
     var saved = {};
@@ -177,16 +201,17 @@
       var f = file.files[0];
       if (!f) return;
       if (f.size > 512 * 1024) { info.innerHTML = '<p class="msg bad">Ese archivo pesa demasiado para ser un personaje.</p>'; return; }
-      f.text().then(function (t) {
+      readCharacter(f).then(function (t) {
+        if (file.files[0] !== f) return;
         var d;
         try { d = JSON.parse(t.replace(/^﻿/, '')); } catch (e) { info.innerHTML = '<p class="msg bad">No es un personaje del juego (no se puede leer).</p>'; return; }
-        if (!d || typeof d.name !== 'string' || !d.race) { info.innerHTML = '<p class="msg bad">No parece un personaje: elige el .json de la carpeta characters.</p>'; return; }
+        if (!d || typeof d.name !== 'string' || !d.race) { info.innerHTML = '<p class="msg bad">No parece un personaje: elige el .json de la carpeta characters o el .zip de «Exportar».</p>'; return; }
         text = t;
         var signed = /,\n {2}"signature": "[0-9a-f]{64}"\s*}\s*$/.test(t.replace(/\r/g, ''));
         info.innerHTML = '<p><b>' + esc(d.name) + '</b> · ' + esc(race(d.race)) + ' · nivel ' + esc(d.level) + '</p>' +
           (signed ? '<p class="small dim">Lleva la firma del juego: al subirlo se comprueba.</p>' :
             '<p class="msg bad">No lleva la firma del juego (es de antes de la 0.7.1 o se cambió a mano): saldrá «sin verificar» y lo revisará Santiago.</p>');
-      });
+      }).catch(function () { info.innerHTML = '<p class="msg bad">Ese .zip no trae un personaje. En el teléfono usa «Exportar» en la pantalla de personajes.</p>'; });
     };
     $('su-form').onsubmit = function (ev) {
       ev.preventDefault();
